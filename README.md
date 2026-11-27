@@ -1,3 +1,5 @@
+> **Cicada Park's copy** of [upstream](https://github.com/ggml-org/llama.cpp) at `b11600`, plus upstream pull request #24156 as listed in [CHANGES-cicadapark.md](CHANGES-cicadapark.md). Report bugs upstream unless they are in those changes.
+
 # llama.cpp
 
 ![llama](https://raw.githubusercontent.com/ggml-org/llama.brand/refs/heads/master/cover/llama-cpp/cover-llama-cpp-dark.svg)

@@ -1,0 +1,88 @@
+# Cicada Park's build of this copy: the upstream release's Linux x64 CPU build (release.yml, job ubuntu-cpu, build
+# x64, at b11600): runner ubuntu-22.04 (its GCC 11.4), the same packages, cmake options and packing. Built twice, for
+# the base (tag base/b11600 = upstream b11600) and for this branch, so the base can be compared with upstream's own
+# released archive and the branch with the base. Each archive is uploaded with its sha256.
+#
+# Differences from upstream's job: no ccache (each build from clean); -DLLAMA_USE_PREBUILT_UI=OFF (upstream's release
+# downloads its own UI build into tools/ui/dist; the server's web page is not used by model-maker, and the build then
+# fetches nothing); no release is created.
+name: cicadapark build (Linux x64 CPU)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - cicadapark/pr-24156
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cicadapark-build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CMAKE_ARGS: "-DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON -DGGML_RPC=ON"
+
+jobs:
+  ubuntu-cpu-x64:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: base
+            ref: base/b11600
+          - arm: pr-24156
+            ref: ${{ github.sha }}
+
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install build-essential libssl-dev
+
+      - name: Toolchain
+        run: |
+          git log -1 --format='commit %H' | tee toolchain.txt
+          gcc --version | head -1 | tee -a toolchain.txt
+          cmake --version | head -1 | tee -a toolchain.txt
+
+      - name: Build
+        run: |
+          cmake -B build \
+            -DCMAKE_INSTALL_RPATH='$ORIGIN' \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DGGML_BACKEND_DL=ON \
+            -DGGML_NATIVE=OFF \
+            -DGGML_CPU_ALL_VARIANTS=ON \
+            -DLLAMA_FATAL_WARNINGS=ON \
+            -DLLAMA_USE_PREBUILT_UI=OFF \
+            ${{ env.CMAKE_ARGS }}
+          cmake --build build --config Release -j $(nproc)
+
+      - name: Pack
+        run: |
+          name=llama-b11600-${{ matrix.arm }}-bin-ubuntu-x64
+          cp LICENSE ./build/bin/
+          cp toolchain.txt ./build/bin/
+          tar -czvf "$name.tar.gz" --transform "s,^\.,$name," -C ./build/bin .
+          sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256"
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: llama-b11600-${{ matrix.arm }}-bin-ubuntu-x64
+          path: |
+            llama-b11600-${{ matrix.arm }}-bin-ubuntu-x64.tar.gz
+            llama-b11600-${{ matrix.arm }}-bin-ubuntu-x64.tar.gz.sha256
+          retention-days: 30
