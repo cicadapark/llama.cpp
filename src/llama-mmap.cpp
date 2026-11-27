@@ -576,6 +576,24 @@ struct llama_mmap::impl {
         mapped_fragments = std::move(new_mapped_fragments);
     }
 
+    void release_pages(size_t first, size_t last) {
+#ifdef MADV_DONTNEED
+        // only whole pages inside the range, so pages shared with neighbouring data stay resident
+        align_range(&first, &last, sysconf(_SC_PAGESIZE));
+        if (last <= first) {
+            return;
+        }
+        // posix_madvise(POSIX_MADV_DONTNEED) is a no-op in glibc, so use madvise directly;
+        // on a read-only shared file mapping MADV_DONTNEED only drops the page table entries
+        if (madvise((uint8_t *) addr + first, last - first, MADV_DONTNEED)) {
+            LLAMA_LOG_DEBUG("%s: madvise(.., MADV_DONTNEED) failed: %s\n", __func__, strerror(errno));
+        }
+#else
+        GGML_UNUSED(first);
+        GGML_UNUSED(last);
+#endif
+    }
+
     ~impl() {
         for (const auto & frag : mapped_fragments) {
             if (munmap((char *) addr + frag.first, frag.second - frag.first)) {
@@ -640,6 +658,23 @@ struct llama_mmap::impl {
         GGML_UNUSED(last);
     }
 
+    void release_pages(size_t first, size_t last) {
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        const size_t page_size = si.dwPageSize;
+        first = (first + page_size - 1) & ~(page_size - 1);
+        last  = last & ~(page_size - 1);
+        if (last <= first) {
+            return;
+        }
+        // VirtualUnlock on pages that are not locked removes them from the working set; it then
+        // reports ERROR_NOT_LOCKED, which is the expected outcome here
+        if (!VirtualUnlock((char *) addr + first, last - first) && GetLastError() != ERROR_NOT_LOCKED) {
+            LLAMA_LOG_DEBUG("%s: VirtualUnlock failed: %s\n", __func__,
+                    llama_format_win_err(GetLastError()).c_str());
+        }
+    }
+
     ~impl() {
         if (hMapping) {
             if (addr) {
@@ -670,6 +705,11 @@ struct llama_mmap::impl {
 
         throw std::runtime_error("mmap not supported");
     }
+
+    void release_pages(size_t first, size_t last) {
+        GGML_UNUSED(first);
+        GGML_UNUSED(last);
+    }
 #endif
 
     void * addr;
@@ -684,6 +724,7 @@ size_t llama_mmap::size() const { return pimpl->size; }
 void * llama_mmap::addr() const { return pimpl->addr; }
 
 void llama_mmap::unmap_fragment(size_t first, size_t last) { pimpl->unmap_fragment(first, last); }
+void llama_mmap::release_pages(size_t first, size_t last) { pimpl->release_pages(first, last); }
 
 #if defined(_POSIX_MEMLOCK_RANGE) || defined(_WIN32)
 const bool llama_mmap::SUPPORTED  = true;

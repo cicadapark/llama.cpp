@@ -58,6 +58,10 @@ struct llama_mmap {
 
     void unmap_fragment(size_t first, size_t last);
 
+    // drop the resident pages of [first, last) but keep the range mapped: a later read faults the
+    // data in again from the file, so this is safe even if something still points into the range
+    void release_pages(size_t first, size_t last);
+
     static const bool SUPPORTED;
 
 private:

@@ -1663,6 +1663,20 @@ bool llama_model_loader::load_all_data(
             ggml_backend_name(upload_backend));
     }
 
+    // a tensor that is copied out of the mapping (into a repacked CPU buffer or a device buffer) no longer
+    // needs its source pages; without this they stay resident until the model is freed, unless they happen
+    // to lie in the head or tail that is unmapped at the end. With mlock they are locked, so keep them.
+    // With check_tensors the async validation still reads them: release those after validation.
+    const bool release_copied_pages = use_mmap && lmlocks == nullptr;
+    std::vector<std::pair<uint32_t, mapping_range>> copied_ranges_to_release;
+    auto release_copied = [&](uint32_t idx, size_t first, size_t last) {
+        if (check_tensors) {
+            copied_ranges_to_release.push_back({ idx, { first, last } });
+        } else {
+            mappings.at(idx)->release_pages(first, last);
+        }
+    };
+
     std::vector<ggml_tensor *> tensors;
     for (struct ggml_tensor * cur = ggml_get_first_tensor(ctx); cur != NULL; cur = ggml_get_next_tensor(ctx, cur)) {
         tensors.push_back(cur);
@@ -1733,6 +1747,9 @@ bool llama_model_loader::load_all_data(
                 mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
             } else {
                 ggml_backend_tensor_set(cur, data, 0, n_size);
+                if (release_copied_pages && !lazy.has(cur)) {
+                    release_copied(weight->idx, weight->offs, weight->offs + n_size);
+                }
             }
         } else {
             const auto & file = files.at(weight->idx);
@@ -1836,6 +1853,10 @@ bool llama_model_loader::load_all_data(
     }
     if (validation_failed) {
         throw std::runtime_error("found tensors with invalid data");
+    }
+
+    for (const auto & [idx, range] : copied_ranges_to_release) {
+        mappings.at(idx)->release_pages(range.first, range.last);
     }
 
     // check if this is the last call and do final cleanup
